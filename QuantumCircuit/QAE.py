@@ -23,10 +23,10 @@ class QuantumAutoEncoder():
             params_num[0] = 15
         elif self.U_structure == 'U_2':  # 4 params
             U = set.U_2
-            params_num[0] = 6
+            params_num[0] = 4
         elif self.U_structure == 'U_3':  # 6 params
             U = set.U_3
-            params_num[0] = 4
+            params_num[0] = 6
         elif self.U_structure == 'U_4':  # 2 params
             U = set.U_4
             params_num[0] = 2
@@ -48,7 +48,7 @@ class QuantumAutoEncoder():
             print("Pooling_structure error")
             return "None"
 
-        if self.Turn != None:
+        if self.Turn != None and get not in ("Training", "All"):
             turn = self.Turn
         else:
             turn = None
@@ -105,8 +105,8 @@ def Encoder_RX(params, layers, Qubits, Encoding_qubit, turn = None, qb_id = [0,1
 
     if turn != None:
         for i in range(len(Encoding_qubit)):
-            qml.RX(turn[i*2], wires = Encoding_qubit[i])
-            qml.RY(turn[i*2+1], wires = Encoding_qubit[i])
+            qml.RX(turn[i*2], wires = qb_id[Encoding_qubit[i]])
+            qml.RY(turn[i*2+1], wires = qb_id[Encoding_qubit[i]])
 
 def Encoder_UGate(U, U_len, params, Qubits, Encoding_qubit, turn = None, qb_id = [0,1,2,3,4,5,6,7]):
     c = 0
@@ -115,11 +115,10 @@ def Encoder_UGate(U, U_len, params, Qubits, Encoding_qubit, turn = None, qb_id =
             U(params[0][c * U_len : (c+1) * U_len], wires=[qb_id[j], qb_id[j+i]])
             c += 1
 
-    it = 0
     if turn != None:
         for i in range(len(Encoding_qubit)):
-            qml.RX(turn[i*2], wires = Encoding_qubit[i])
-            qml.RY(turn[i*2+1], wires = Encoding_qubit[i])
+            qml.RX(turn[i*2], wires = qb_id[Encoding_qubit[i]])
+            qml.RY(turn[i*2+1], wires = qb_id[Encoding_qubit[i]])
 
 
 dev = qml.device("default.qubit", wires=16)
@@ -151,7 +150,7 @@ def MakeCircuits(Input_X, embedding_type, model, U, V, params_num, params, layer
 
 
     # Decoder
-    if get == "All" or get == "Training" and (model.split("_")[1] == 'Full'):
+    if get == "All" or (get == "Training" and model.split("_")[1] == 'Full'):
         if model.split("_")[0] == 'QCNN':
             if layers == 3:
                 qb_id = [14,13,12,11,10,9,8,7]
@@ -198,6 +197,6 @@ def MakeCircuits(Input_X, embedding_type, model, U, V, params_num, params, layer
         if model == "QCNN_Half" or model == "RX_Half" or model == "UGate_Half":
             return [qml.probs(wires = i) for i in range(0,Qubits) if i not in Encoding_qubit]
         elif model == 'QCNN_Full' or model == 'RX_Full' or model == 'UGate_Full':
-            return [qml.probs(wires = i) for i in range(0,Qubits*2-len(Encoding_qubit)) if i not in Encoding_qubit]
+            return [qml.probs(wires = i) for i in range(0,Qubits*2-len(Encoding_qubit))]
     elif get == "All":
-        return [qml.probs(wires = i) for i in range(Qubits)]
+        return qml.probs(wires = qb_id)

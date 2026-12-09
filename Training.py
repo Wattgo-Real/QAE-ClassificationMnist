@@ -10,7 +10,7 @@ def MSELoss_torch(labels, predictions):
     loss = 0
     for i in range(len(predictions)):
         for l, p in zip(labels[i], predictions[i]):  # p[0] -> Probability in |0>,  p[1] -> Probability in |1>
-            c_entropy  = ((l - p[1]) * (l - p[1])) ** 0.5
+            c_entropy = (l - p[1]) ** 2
             loss += c_entropy
     return loss
 

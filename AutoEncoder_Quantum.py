@@ -1,4 +1,5 @@
 import re
+import random
 import pennylane as qml
 #from pennylane import numpy as np
 import numpy as np
@@ -17,6 +18,13 @@ os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 import matplotlib.pyplot as plt
 
 #import umap
+
+def Set_Seed(seed):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
 def Get_File_Data(file, it, request = "Params"):
     text_split = []
@@ -91,15 +99,22 @@ def Calculation_Prob(Circuit, X_Train, X_Test, input_s, num_of_set, file_path, u
         Test_result, Test_target = Quantum_Result(Circuit, X_Test, input_s, num_of_set, use_turn = True)
 
         if len(Circuit.Turn) == 2:
+            # Determine readout Z-sign convention on training set if Turn was loaded externally
+            Train_z, Train_z_target = Quantum_Result(Circuit, X_Train, input_s, num_of_set, use_turn = True)
+            train_correct = sum(
+                1 for k in range(len(Train_z))
+                if (Train_z[k] > 0 and Train_z_target[k] == 0) or (Train_z[k] < 0 and Train_z_target[k] == 1)
+            )
+            flip_sign = (train_correct / len(Train_z)) < 0.5
+
             num_correct = 0
             for k in range(len(Test_result)):
-                if (Test_result[k] > 0 and Test_target[k] == 0) or (Test_result[k] < 0 and Test_target[k] == 1):
+                z_val = -Test_result[k] if flip_sign else Test_result[k]
+                if (z_val > 0 and Test_target[k] == 0) or (z_val < 0 and Test_target[k] == 1):
                     num_correct += 1
-            Prob =  num_correct / len(Test_result)
-            if Prob < 0.5:
-                Prob = 1 - Prob
+            Prob = num_correct / len(Test_result)
         else:
-            Train_result, Train_target = Quantum_Result(Circuit, X_Test, input_s, num_of_set, use_turn = True)
+            Train_result, Train_target = Quantum_Result(Circuit, X_Train, input_s, num_of_set, use_turn = True)
             Prob = Calculation_SVM(Train_result, Train_target, Test_result, Test_target, input_s)
 
     return Prob
@@ -109,11 +124,9 @@ def Calculation_SVM_Turn(train_result, train_target):
     svm = LinearSVC(fit_intercept = False)
     svm.fit(train_result, train_target)
     svm_coef = np.array(svm.coef_[0])
-    svm_coef = svm_coef / np.linalg.norm(svm_coef)
-    rx = np.arctan(svm_coef[1] / (np.sqrt(svm_coef[0]**2 + svm_coef[2]**2)))
-    ry = np.arctan(-svm_coef[0] / (np.sqrt(svm_coef[1]**2 + svm_coef[2]**2)))
-    if svm_coef[2] < 0:
-        rx, ry = -rx, -ry
+    n = -svm_coef / np.linalg.norm(svm_coef)
+    rx = np.arctan2(n[1], n[2])
+    ry = np.arctan2(-n[0], np.sqrt(n[1]**2 + n[2]**2))
 
     return [rx.item(), ry.item()]
 
@@ -126,9 +139,9 @@ def Calculation_SVM(train_result, train_target, test_result, test_target, input_
     return Prob
 
 def Calculation_Reconstruction_Success_Rate(Circuit, X_Test, input_s, num_of_set):
+    # Exact quantum state fidelity F(|psi_in>, rho_out) = P(|0...0> on qb_id after adjoint(Embedding))
     result = Quantum_Result(Circuit, X_Test, input_s, num_of_set, use_turn = False, get = "All")
-    result = np.sum(result, axis = 0) / len(result)
-    return 1-np.sum(result)/len(result)
+    return float(np.mean(result))
 
 def Quantum_Result(Circuit, X_input, input_s, num_of_test, use_turn = False, get = "Encoding"):
     batch = int(num_of_test / len(input_s))
@@ -151,11 +164,13 @@ def Quantum_Result(Circuit, X_input, input_s, num_of_test, use_turn = False, get
     Output_result = []
     if get == "Encoding":
         if Circuit.Turn == None or use_turn == False:
+            saved_turn = Circuit.Turn
+            if not use_turn:
+                Circuit.Turn = None
             for i in tqdm(range(len(X_batch))):
                 result = Circuit.QAE(X_batch[i], 'Encoding')
-                Output_result.append(np.array([np.sin(result[i].item() * np.pi / 2) for i in range(len(result))]))
-                for j in range(len(result)):
-                    Output_result[i][j*3:(j+1)*3] = Output_result[i][j*3:(j+1)*3] / np.linalg.norm(Output_result[i][j*3:(j+1)*3])
+                Output_result.append(np.array([r.item() for r in result]))
+            Circuit.Turn = saved_turn
         else:
             for i in tqdm(range(len(X_batch))):
                 result = Circuit.QAE(X_batch[i], 'Turn_Encoding')
@@ -164,12 +179,32 @@ def Quantum_Result(Circuit, X_input, input_s, num_of_test, use_turn = False, get
     elif get == "All":
         for i in tqdm(range(len(X_batch))):
             result = Circuit.QAE(X_batch[i], get)
-            Output_result.append(np.array([result[i][1].item() for i in range(len(result))]))
+            Output_result.append(result[0].item())
         return np.array(Output_result)
 
 def Ouput_BlochSphere(Circuit, X_Input, input_s, num_of_set, file_path):
-    for type in range(2):
-        result, target = Quantum_Result(Circuit, X_Input, input_s, num_of_set, use_turn = False)
+    saved_turn = Circuit.Turn
+    modes = [None] if saved_turn is None else [None, saved_turn]
+    X_batch = []
+    batch = int(num_of_set / len(input_s))
+    for i in range(len(input_s)):
+        perm_in = torch.randperm(len(X_Input[input_s[i]]))
+        if batch > len(perm_in):
+            rounds = int(batch / len(perm_in))
+            for _ in range(rounds):
+                X_batch = X_batch + [X_Input[input_s[i]][index] for index in perm_in]
+            X_batch = X_batch + [X_Input[input_s[i]][index] for index in perm_in[0:batch - rounds * len(perm_in)]]
+        else:
+            X_batch = X_batch + [X_Input[input_s[i]][index] for index in perm_in[0:batch]]
+    X_batch = torch.Tensor(X_batch)
+
+    for turn_mode in modes:
+        Circuit.Turn = turn_mode
+        result = []
+        for i in tqdm(range(len(X_batch))):
+            res = Circuit.QAE(X_batch[i], 'Encoding')
+            result.append(np.array([r.item() for r in res]))
+        result = np.array(result)
         print(result)
         import qutip
         b = qutip.Bloch()
@@ -207,26 +242,28 @@ def Ouput_BlochSphere(Circuit, X_Input, input_s, num_of_set, file_path):
             b.save(dirc=file_path, format = "Bloch_NoTurn.png")
         else:
             b.save(dirc=file_path, format = "Bloch_WithTurn.png")
-        QCNN_QAE_Circuit.Turn = None
+    Circuit.Turn = saved_turn
 
 
 if __name__ == "__main__":
     # Structure settings
     dim = 8                                     # 8, 256
     embedding_type = 'Angle'                    # Angle, Amplitude
-    model = 'RX_Half'                         # QCNN_Half, QCNN_Full, RX_Half, RX_Full, UGate_Half, UGate_Full
-    U_structure = 'U_1'                         # U_1, U_2, U_3, None (15, 4, 6, 0)
+    model = 'QCNN_Full'                         # QCNN_Half, QCNN_Full, RX_Half, RX_Full, UGate_Half, UGate_Full
+    U_structure = 'U_3'                         # U_1, U_2, U_3, None (15, 4, 6, 0)
     V_structure = 'ZX'                          # Generalized, ZX, None (6, 2, 0)
     layers = 3                                  # 1, 2, 3
-    N_params = [8*1, 7*8*1, 8*1]     # QCNN_Half->[15*1*layers, 2*1*layers, 0], RX_Half->[8*1, 7*8*1, 8*1], UGate_Half->[4*28*2*1, 0, 0]
+    N_params = [6*2*layers, 2*2*layers, 0]     # QCNN_Half->[15*1*layers, 2*1*layers, 0]
     Qubit_Num = 8                               # 8, 16
 
 
     # Training settings
-    Step = 4
-    Batch_size = 4
+    Step = 64
+    Batch_size = 32
     Y_target = None
     input_s = "01"  # Mnist Number
+    Base_Seed = 42
+    Num_Runs = 10
 
 
     # Result settings
@@ -248,9 +285,13 @@ if __name__ == "__main__":
 
 
     start = time()
+    prob_list = []
+    reconstruction_sr_list = []
 
 
-    for it in range(1):
+    for it in range(Num_Runs):
+        seed = Base_Seed + it
+
         # Folder Selete
         if model == 'RX_Full' or model == 'RX_Half':
             U_structure = 'None'
@@ -266,15 +307,24 @@ if __name__ == "__main__":
         #QCNN_QAE_Circuit.DataEdit = lambda x: x
         #QCNN_QAE_Circuit.N_PerLayers = 2
 
-        print(f"{it} start")
+        print(f"{it} start (seed={seed})")
         if load_from_result == False:
+            # Generate deterministic initial parameters for this `it`
+            Set_Seed(seed)
+            QCNN_QAE_Circuit.Params = [
+                torch.randn(QCNN_QAE_Circuit.N_params[0]).tolist(),
+                torch.randn(QCNN_QAE_Circuit.N_params[1]).tolist(),
+                torch.randn(QCNN_QAE_Circuit.N_params[2]).tolist(),
+            ]
+            # Re-seed before training so batch shuffling is deterministic and independent of N_params
+            Set_Seed(seed)
             loss_history = Training.circuit_training_torch(QCNN_QAE_Circuit, X_Train, Y_target, input_s, batch_size = Batch_size, steps = Step)
 
 
         # Load Result File Parameters  request =  "Params", "Loss", "Turn", "Prob"
         if load_from_result == True:
             print(f"-----Get {Get_Data_path} Data-----")
-            it_to = 0  #it
+            it_to = it
             QCNN_QAE_Circuit.Params = Get_File_Data(Get_Data_path, it_to, request = "Params")
             #QCNN_QAE_Circuit.Turn = Get_File_Data(Get_Data_path, it_to, request = "Turn")
             loss_history = Get_File_Data(Get_Data_path, it_to, request = "Loss")
@@ -284,20 +334,25 @@ if __name__ == "__main__":
         # Output
         if os.path.exists(Result_Data_path) == False:
             os.makedirs(Result_Data_path)
-        # Result_Img_path = os.path.join(Result_Data_path)
-        # Ouput_BlochSphere(QCNN_QAE_Circuit, X_Test, input_s, 200*len(input_s), Result_Img_path)
         output_data_name = os.path.join(Result_Data_path, f"{it}.png")
+        Set_Seed(seed)
         Prob = Calculation_Prob(QCNN_QAE_Circuit, X_Train, X_Test, input_s, 100*len(input_s), output_data_name, use_turn = use_turn, show_umap = show_umap)
+        prob_list.append(Prob)
+        Result_Img_path = os.path.join(Result_Data_path)
+        Set_Seed(seed)
+        Ouput_BlochSphere(QCNN_QAE_Circuit, X_Test, input_s, 200*len(input_s), Result_Img_path)
         if show_reconstruction_sr == True:
+            Set_Seed(seed)
             Prob_s = Calculation_Reconstruction_Success_Rate(QCNN_QAE_Circuit, X_Test, input_s, 100*len(input_s))
+            reconstruction_sr_list.append(Prob_s)
             print(f"{it}, Reconstruction Success Rate: {Prob_s}")
 
         if save_result == True:
 
             with open(os.path.join(Result_Data_path, "result.txt"), "a") as file:
-                file.write("["+", ".join(str(element.item()) for element in QCNN_QAE_Circuit.Params[0]) + "]" + "\n")
-                file.write("["+", ".join(str(element.item()) for element in QCNN_QAE_Circuit.Params[1]) + "]" + "\n")
-                file.write("["+", ".join(str(element.item()) for element in QCNN_QAE_Circuit.Params[2]) + "]" + "\n")
+                file.write("["+", ".join(str(element.item() if hasattr(element, "item") else element) for element in QCNN_QAE_Circuit.Params[0]) + "]" + "\n")
+                file.write("["+", ".join(str(element.item() if hasattr(element, "item") else element) for element in QCNN_QAE_Circuit.Params[1]) + "]" + "\n")
+                file.write("["+", ".join(str(element.item() if hasattr(element, "item") else element) for element in QCNN_QAE_Circuit.Params[2]) + "]" + "\n")
                 file.write("["+", ".join(str(element) for element in loss_history) + "]" + "\n")
                 file.write(f"input_s = {input_s}" + "\n")
                 if show_reconstruction_sr == True:
@@ -310,6 +365,27 @@ if __name__ == "__main__":
                 file.write(f"\n")
 
         print(f"{it}, Correct Probility: {Prob}")
+
+    avg_prob = float(np.mean(prob_list))
+    std_prob = float(np.std(prob_list))
+    print(f"\n=== Summary ({Num_Runs} runs, Base_Seed={Base_Seed}) ===")
+    print(f"Correct Probabilities: {prob_list}")
+    print(f"Average Correct Probability: {avg_prob:.6f} +/- {std_prob:.6f}")
+    if show_reconstruction_sr == True and len(reconstruction_sr_list) > 0:
+        avg_prob_s = float(np.mean(reconstruction_sr_list))
+        std_prob_s = float(np.std(reconstruction_sr_list))
+        print(f"Reconstruction Success Rates: {reconstruction_sr_list}")
+        print(f"Average Reconstruction Success Rate: {avg_prob_s:.6f} +/- {std_prob_s:.6f}")
+
+    if save_result == True:
+        with open(os.path.join(Result_Data_path, "summary.txt"), "w") as file:
+            file.write(f"Runs: {Num_Runs}\n")
+            file.write(f"Base_Seed: {Base_Seed} (seeds: {[Base_Seed + i for i in range(Num_Runs)]})\n")
+            file.write(f"Correct Probabilities: {prob_list}\n")
+            file.write(f"Average Correct Probability: {avg_prob:.6f} +/- {std_prob:.6f}\n")
+            if show_reconstruction_sr == True and len(reconstruction_sr_list) > 0:
+                file.write(f"Reconstruction Success Rates: {reconstruction_sr_list}\n")
+                file.write(f"Average Reconstruction Success Rate: {avg_prob_s:.6f} +/- {std_prob_s:.6f}\n")
 
     stop = time()
     print(f'Finished running.\nTime spent:{stop - start}s')
