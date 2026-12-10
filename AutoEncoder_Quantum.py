@@ -17,7 +17,7 @@ os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 
 import matplotlib.pyplot as plt
 
-#import umap
+
 
 def Set_Seed(seed):
     random.seed(seed)
