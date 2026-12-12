@@ -152,6 +152,7 @@ class AutoEncoder(nn.Module):
 
 def Training(AE, optimizer, train_data, test_data, loss_function, epoch, batch, device, scheduler = None):
     for j in range(epoch):
+        AE.train()
         perm_in = torch.randperm(len(train_data))
         train_data = [train_data[k] for k in perm_in]
 
@@ -172,6 +173,7 @@ def Training(AE, optimizer, train_data, test_data, loss_function, epoch, batch, 
             optimizer.step()
 
             if (i % (int(num/64/4)) == 0):
+                AE.eval()
                 perm_in = torch.randperm(len(test_data))
                 test_data = [test_data[k] for k in perm_in]
                 with torch.no_grad():
@@ -183,11 +185,13 @@ def Training(AE, optimizer, train_data, test_data, loss_function, epoch, batch, 
                     c,out_train = AE(y)
                     train_loss = loss_function(out_train, y).item()
                     tqdm.write(f"[TRAIN] Epoch: {(j)}, test_loss: {round(test_loss,4)}, train_loss: {round(train_loss,4)}")
+                AE.train()
 
         if scheduler != None:
             scheduler.step()
 
 def Cover_To_dim8(AE, trainLoader, testLoader, input_s, file, dim, device):
+    AE.eval()
     train_dim8 = {}
     test_dim8 = {}
     batch = 64
@@ -266,8 +270,8 @@ def Show_Umap(X_result, Y_target, input_s, file_path, show, save):
         plt.show()
     plt.cla()
 
-trainSet_list = (trainSet.data.numpy() / 255 - 0.1307) / 0.3081
-testSet_list = (testSet.data.numpy() / 255 - 0.1307) / 0.3081
+trainSet_list = trainSet.data.numpy() / 255
+testSet_list = testSet.data.numpy() / 255
 
 trainSet_list_targets = trainSet.targets.numpy()
 testSet_list_targets = testSet.targets.numpy()
@@ -317,6 +321,7 @@ for out_dim in out_dim_list:
             print("Find_AE_Network.  Load...")
             checkpoint = torch.load(AE_PATH)
             AE.load_state_dict(checkpoint['Net'])
+            AE.eval()
         else:
             Training(AE, optimizer_AE, train_data, test_data, loss_function_MSE, 10, 64, device, scheduler_AE)
             if os.path.exists(f"Data\\Dim{out_dim}_mnist") == False:
@@ -324,24 +329,25 @@ for out_dim in out_dim_list:
             torch.save({'Net': AE.state_dict()}, AE_PATH)
             Cover_To_dim8(AE, mnist_train, mnist_test, input_s, file, out_dim, device)
 
-        X_output, X_output_train = [], []
+        X_output, X_output_test = [], []
         target = []
         batch = 128
+        AE.eval()
         for i in range(len(input_s)):
-            t_len = len(mnist_train[input_s[i]])
+            t_len = len(mnist_test[input_s[i]])
             perm_in = torch.randperm(t_len)
-            X_input = [mnist_train[input_s[i]][index] for index in perm_in[0:t_len]]
+            X_input = [mnist_test[input_s[i]][index] for index in perm_in[0:t_len]]
             with torch.no_grad():
                 y = torch.tensor(X_input, dtype=torch.float32).to(device).unsqueeze(1)
                 c,out = AE(y)
 
-                if len(X_output_train) == 0:
-                    X_output_train = c.cpu().numpy()
+                if len(X_output_test) == 0:
+                    X_output_test = c.cpu().numpy()
                 else:
-                    X_output_train = np.append(X_output_train, c.cpu().numpy(), axis=0)
+                    X_output_test = np.append(X_output_test, c.cpu().numpy(), axis=0)
             target = target + [i for _ in range(t_len)]
 
-        Show_Umap(X_output_train, np.array(target), input_s, umap_save, False, True)
+        Show_Umap(X_output_test, np.array(target), input_s, umap_save, False, True)
 
         print(input_s)
 
